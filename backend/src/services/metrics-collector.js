@@ -8,6 +8,7 @@ import { getActivityDocker } from './docker-hosts.js';
 import db, { pruneAiData } from '../lib/db.js';
 import { getSetting, setSetting } from '../lib/db.js';
 import { applyRetentionPolicy } from './metrics.js';
+import { stopMetricsRetention } from './metrics-retention-runner.js';
 
 const collectionState = { promise: null };
 
@@ -235,15 +236,15 @@ export function startMetricsCollection(intervalSeconds = 30) {
   
   // 每小时清理一次过期数据;AI 会话/Agent 审计按天粒度顺带清理(每天最多跑一次)
   const pruneIntervalId = setInterval(() => {
-    try {
-      applyRetentionPolicy();
-    } catch (error) {
+    applyRetentionPolicy().then(result => {
+      console.log('[监控历史维护]', JSON.stringify(result));
+    }).catch(error => {
       console.error('清理过期指标失败:', error.message);
-    }
+    });
     pruneAiDataOnceDaily();
   }, 60 * 60 * 1000);
   
-  return { intervalId, pruneIntervalId };
+  return { intervalId, pruneIntervalId, stop: stopMetricsRetention };
 }
 
 /**

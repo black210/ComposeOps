@@ -15,6 +15,8 @@ const db = new Database(DB_PATH);
 chmodSync(DB_PATH, 0o600);
 db.pragma('journal_mode = WAL');
 db.pragma('foreign_keys = ON');
+// NAS 的短事务提交偶尔超过 200ms；限制等待为一秒，避免瞬时锁竞争直接失败。
+db.pragma('busy_timeout = 1000');
 
 // 建表：平台配置（KV）与 AI 对话历史
 db.exec(`
@@ -662,6 +664,20 @@ const MIGRATIONS = [
         entries_json TEXT NOT NULL DEFAULT '[]',
         PRIMARY KEY(host_id, project_id)
       )`);
+    },
+  },
+  {
+    version: 21,
+    name: 'incremental_metrics_retention',
+    up(database) {
+      if (!database.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'container_metrics'").get()) return;
+      addColumn(database, 'container_metrics', 'sample_count', 'INTEGER NOT NULL DEFAULT 1');
+      addColumn(database, 'container_metrics', 'resolution_seconds', 'INTEGER NOT NULL DEFAULT 0');
+      database.exec(`
+        CREATE INDEX IF NOT EXISTS idx_metrics_container_type_time ON container_metrics(container_id, metric_type, timestamp);
+        CREATE INDEX IF NOT EXISTS idx_metrics_time ON container_metrics(timestamp);
+        CREATE INDEX IF NOT EXISTS idx_metrics_raw_time ON container_metrics(timestamp) WHERE resolution_seconds = 0;
+      `);
     },
   },
 ];

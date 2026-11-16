@@ -1,4 +1,5 @@
 import db from '../lib/db.js';
+import { runMetricsRetention } from './metrics-retention-runner.js';
 
 /**
  * 数据聚合策略：根据时间范围自动选择合适的聚合粒度
@@ -26,29 +27,33 @@ function aggregateMetrics(metrics, intervalSeconds) {
   for (const metric of metrics) {
     const intervalMs = intervalSeconds * 1000;
     const bucketTimestamp = Math.floor(metric.timestamp / intervalMs) * intervalMs;
-    const key = `${metric.container_id}-${metric.metric_type}-${bucketTimestamp}`;
+    const key = JSON.stringify([metric.container_id, metric.metric_type, metric.unit, bucketTimestamp]);
     
     if (!buckets.has(key)) {
       buckets.set(key, {
         container_id: metric.container_id,
         metric_type: metric.metric_type,
-        values: [],
+        sum: 0,
+        count: 0,
         timestamp: bucketTimestamp,
         unit: metric.unit,
       });
     }
     
-    buckets.get(key).values.push(metric.value);
+    const bucket = buckets.get(key);
+    const count = metric.sample_count || 1;
+    bucket.sum += metric.value * count;
+    bucket.count += count;
   }
 
   // 计算每个桶的平均值
   return Array.from(buckets.values()).map(bucket => ({
     container_id: bucket.container_id,
     metric_type: bucket.metric_type,
-    value: bucket.values.reduce((sum, v) => sum + v, 0) / bucket.values.length,
+    value: bucket.sum / bucket.count,
     unit: bucket.unit,
     timestamp: bucket.timestamp,
-    sample_count: bucket.values.length,
+    sample_count: bucket.count,
   }));
 }
 
@@ -222,7 +227,7 @@ export function queryHistoricalMetrics({
   aggregation = 'auto',
 }) {
   const params = [];
-  let query = 'SELECT container_id, metric_type, value, unit, timestamp FROM container_metrics WHERE 1=1';
+  let query = 'SELECT container_id, metric_type, value, unit, timestamp, sample_count FROM container_metrics WHERE 1=1';
 
   if (containerId) {
     query += ' AND container_id = ?';
@@ -315,49 +320,7 @@ export function getMetricsStats(containerId, metricType, hours = 24) {
  * - 2秒原始数据保留7天
  * - 超过7天的数据聚合为5分钟粒度后删除原始数据
  */
-export function applyRetentionPolicy() {
-  const now = Date.now();
-  const sevenDaysAgo = now - 7 * 24 * 3600 * 1000;
-  const thirtyDaysAgo = now - 30 * 24 * 3600 * 1000;
-
-  // 删除超过30天的聚合数据
-  const deleted30d = db.prepare(
-    'DELETE FROM container_metrics WHERE timestamp < ?'
-  ).run(thirtyDaysAgo);
-
-  // 对7-30天的数据进行聚合并删除原始数据
-  const oldMetrics = db.prepare(
-    'SELECT DISTINCT container_id, metric_type FROM container_metrics WHERE timestamp < ? AND timestamp >= ?'
-  ).all(sevenDaysAgo, thirtyDaysAgo);
-
-  for (const { container_id, metric_type } of oldMetrics) {
-    const metrics = queryHistoricalMetrics({
-      containerId: container_id,
-      metricType: metric_type,
-      startTime: thirtyDaysAgo,
-      endTime: sevenDaysAgo,
-      aggregation: 300, // 5分钟聚合
-    });
-
-    // 删除原始数据
-    db.prepare(
-      'DELETE FROM container_metrics WHERE container_id = ? AND metric_type = ? AND timestamp < ? AND timestamp >= ?'
-    ).run(container_id, metric_type, sevenDaysAgo, thirtyDaysAgo);
-
-    // 插入聚合后的数据
-    const insert = db.prepare(
-      'INSERT INTO container_metrics(container_id, metric_type, value, unit, timestamp) VALUES(?, ?, ?, ?, ?)'
-    );
-    for (const metric of metrics) {
-      insert.run(metric.container_id, metric.metric_type, metric.value, metric.unit, metric.timestamp);
-    }
-  }
-
-  return {
-    deleted30d: deleted30d.changes,
-    aggregatedPeriod: '7-30 days',
-  };
-}
+export const applyRetentionPolicy = () => runMetricsRetention();
 
 /**
  * 智能告警规则评估

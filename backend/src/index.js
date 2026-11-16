@@ -71,6 +71,7 @@ const start = async () => {
     stopMetricsTimers = () => {
       if (metricsTimers?.intervalId) clearInterval(metricsTimers.intervalId);
       if (metricsTimers?.pruneIntervalId) clearInterval(metricsTimers.pruneIntervalId);
+      metricsTimers?.stop?.();
     };
     startDataMaintenance(); // 周期清理 ai_history / operation_history / agent_plans / compose_backups / container_state_events
     // 状态历史常驻记录:事件流原本只在浏览器订阅时运行,无订阅者时宕机历史不会累积。

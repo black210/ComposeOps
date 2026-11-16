@@ -15,6 +15,8 @@ const db = new Database(DB_PATH);
 chmodSync(DB_PATH, 0o600);
 db.pragma('journal_mode = WAL');
 db.pragma('foreign_keys = ON');
+// NAS 的短事务提交偶尔超过 200ms；限制等待为一秒，避免瞬时锁竞争直接失败。
+db.pragma('busy_timeout = 1000');
 
 // 建表：平台配置（KV）与 AI 对话历史
 db.exec(`
@@ -636,6 +638,46 @@ const MIGRATIONS = [
             ON workflow_instances(status, heartbeat_at);
         `);
       }
+    },
+  },
+  {
+    version: 19,
+    name: 'project_credentials',
+    up(database) {
+      database.exec(`CREATE TABLE IF NOT EXISTS project_credentials (
+        host_id TEXT NOT NULL,
+        project_id TEXT NOT NULL,
+        revision INTEGER NOT NULL DEFAULT 0,
+        entries_json TEXT NOT NULL DEFAULT '[]',
+        PRIMARY KEY(host_id, project_id)
+      )`);
+    },
+  },
+  {
+    version: 20,
+    name: 'project_webui_settings',
+    up(database) {
+      database.exec(`CREATE TABLE IF NOT EXISTS project_webui_settings (
+        host_id TEXT NOT NULL,
+        project_id TEXT NOT NULL,
+        revision INTEGER NOT NULL DEFAULT 0,
+        entries_json TEXT NOT NULL DEFAULT '[]',
+        PRIMARY KEY(host_id, project_id)
+      )`);
+    },
+  },
+  {
+    version: 21,
+    name: 'incremental_metrics_retention',
+    up(database) {
+      if (!database.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'container_metrics'").get()) return;
+      addColumn(database, 'container_metrics', 'sample_count', 'INTEGER NOT NULL DEFAULT 1');
+      addColumn(database, 'container_metrics', 'resolution_seconds', 'INTEGER NOT NULL DEFAULT 0');
+      database.exec(`
+        CREATE INDEX IF NOT EXISTS idx_metrics_container_type_time ON container_metrics(container_id, metric_type, timestamp);
+        CREATE INDEX IF NOT EXISTS idx_metrics_time ON container_metrics(timestamp);
+        CREATE INDEX IF NOT EXISTS idx_metrics_raw_time ON container_metrics(timestamp) WHERE resolution_seconds = 0;
+      `);
     },
   },
 ];
@@ -1319,6 +1361,7 @@ export function setProjectPreference(projectId, { managed, mountEnabled, favorit
   return { managed: !!nextManaged, favorite: !!nextFavorite, note: nextNote };
 }
 
+// 历史配置导入/兼容数据保留；运行时不再读取这些白名单标志来授权项目。
 export function setProjectManagement(discoveredProjectIds, managedProjectIds, mountProjectIds = null) {
   const managedSet = new Set(managedProjectIds);
   const mountSet = new Set(mountProjectIds || []);
